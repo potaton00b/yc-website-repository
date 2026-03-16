@@ -4,7 +4,7 @@
 # DEV MODE — set to False before running the full production pipeline
 # When True: DB is wiped clean at the start of every run (safe for testing)
 # When False: existing data is preserved and the pipeline resumes/appends
-DEV_MODE = True
+DEV_MODE = False
 # =============================================================================
 
 # === Data Source ===
@@ -12,10 +12,15 @@ YC_OSS_URL = "https://yc-oss.github.io/api/companies/all.json"
 YC_COMPANY_URL = "https://www.ycombinator.com/companies/{slug}"
 
 # === Filtering ===
-MIN_BATCH_YEAR = 2018
+MIN_BATCH_YEAR = 2024
 
 # === OpenAI ===
 OPENAI_AI_SUMMARY_MODEL = "gpt-5-nano-2025-08-07"
+
+# === Embeddings ===
+EMBEDDING_MODEL = "text-embedding-3-small"
+EMBEDDING_DIMENSIONS = 1536
+EMBEDDING_BATCH_SIZE = 100
 OPENAI_WEB_SEARCH_MODEL = "gpt-5-nano-2025-08-07"
 AI_SUMMARY_MAX_WORDS = 150
 AI_SUMMARY_BATCH_SIZE = 20

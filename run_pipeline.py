@@ -29,6 +29,7 @@ from pipeline.store import (
     upsert_company,
     upsert_founders,
     update_ai_summary,
+    update_embedding,
     mark_company_complete,
     mark_company_failed,
     log_pipeline_run,
@@ -42,14 +43,18 @@ logger = get_logger("pipeline")
 # ── Cost estimate ──────────────────────────────────────────────────────────────
 
 COST_PER_AI_SUMMARY = 0.0001        # ~$0.20 / 2000 companies
+COST_PER_EMBEDDING = 0.00001        # ~$0.02 / 2000 companies (text-embedding-3-small)
 
 
 def print_cost_estimate(n: int) -> None:
     ai_cost = n * COST_PER_AI_SUMMARY
+    emb_cost = n * COST_PER_EMBEDDING
+    total = ai_cost + emb_cost
     print(f"\nEstimated cost for {n} companies:")
-    print(f"  AI summaries (GPT-5-nano):      ${ai_cost:.2f}")
-    print(f"  Founder data (Playwright/YC):    $0.00  ← scraped directly from YC pages")
-    print(f"  Total:                           ${ai_cost:.2f}\n")
+    print(f"  AI summaries (GPT-5-nano):              ${ai_cost:.2f}")
+    print(f"  Embeddings (text-embedding-3-small):    ${emb_cost:.2f}")
+    print(f"  Founder data (Playwright/YC):            $0.00  ← scraped directly from YC pages")
+    print(f"  Total:                                   ${total:.2f}\n")
 
 
 def confirm_run(n: int) -> bool:
@@ -99,6 +104,11 @@ Examples:
         "--skip-scraper",
         action="store_true",
         help="Skip Playwright fallback scraper",
+    )
+    parser.add_argument(
+        "--skip-embeddings",
+        action="store_true",
+        help="Skip embedding generation (text-embedding-3-small)",
     )
     parser.add_argument(
         "--resume",
@@ -154,6 +164,8 @@ async def run_pipeline(args: argparse.Namespace) -> None:
             client.table("companies").delete().neq("id", "").execute()
             client.table("pipeline_runs").delete().neq("id", 0).execute()
         logger.info("DB reset complete.")
+        # Clear local checkpoint so it stays in sync with the wiped DB
+        Checkpoint().reset()
 
     # 2. Fetch + filter companies
     logger.info("Fetching yc-oss data…")
@@ -210,6 +222,7 @@ async def run_pipeline(args: argparse.Namespace) -> None:
         "scraped": 0,
         "failed": 0,
         "skipped": skipped,
+        "embeddings_stored": 0,
     }
 
     # ── Process each company ──────────────────────────────────────────────────
@@ -240,6 +253,7 @@ async def run_pipeline(args: argparse.Namespace) -> None:
 
     from pipeline.enrich_ai import enrich_ai_batch
     from pipeline.scraper import scrape_founders_for_companies
+    from pipeline.enrich_embeddings import enrich_embeddings_batch
     from config import OPENAI_AI_SUMMARY_MODEL
 
     async def _run_ai() -> dict[str, str]:
@@ -282,6 +296,30 @@ async def run_pipeline(args: argparse.Namespace) -> None:
             counts["founders_found"] += 1
         checkpoint.mark(cid, "founder_search")
 
+    # ── Step 3: Generate embeddings (after AI summaries so ai_summary is available) ──
+    needs_embeddings = [
+        c for c in to_process
+        if not args.skip_embeddings
+        and str(c["id"]) not in failed_ids
+        and not checkpoint.is_done(str(c["id"]), "embedding")
+    ]
+
+    if needs_embeddings:
+        logger.info(f"Generating embeddings for {len(needs_embeddings)} companies…")
+        # Augment company dicts with fresh ai_summary values
+        ai_summary_map = {cid: summary for cid, summary in ai_summaries.items()}
+        for company in needs_embeddings:
+            cid = str(company["id"])
+            if cid in ai_summary_map:
+                company["ai_summary"] = ai_summary_map[cid]
+
+        embeddings = await enrich_embeddings_batch(needs_embeddings)
+        for company_id, vector in embeddings.items():
+            if update_embedding(client, company_id, vector):
+                checkpoint.mark(company_id, "embedding")
+                counts["embeddings_stored"] += 1
+        logger.info(f"Stored {counts['embeddings_stored']} embeddings")
+
     # ── Step 4: Mark complete ─────────────────────────────────────────────────
     for company in to_process:
         cid = str(company["id"])
@@ -293,18 +331,20 @@ async def run_pipeline(args: argparse.Namespace) -> None:
 
     # 7. Log pipeline run end
     finished_at = datetime.now(tz=timezone.utc)
+    db_counts = {k: v for k, v in counts.items() if k != "embeddings_stored"}
     log_pipeline_run(
         client,
         run_id=run_id,
         finished_at=finished_at.isoformat(),
         status="complete",
-        **counts,
+        **db_counts,
     )
 
     logger.info("=== Pipeline complete ===")
     logger.info(
         f"Processed: {counts['processed']} | "
         f"AI enriched: {counts['ai_enriched']} | "
+        f"Embeddings: {counts['embeddings_stored']} | "
         f"Founders found: {counts['founders_found']} | "
         f"Scraped: {counts['scraped']} | "
         f"Failed: {counts['failed']} | "

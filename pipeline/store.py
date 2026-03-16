@@ -99,6 +99,13 @@ def company_to_row(company: dict[str, Any]) -> dict[str, Any]:
         "launched_at": launched_at,
         "yc_url": yc_url,
         "small_logo_thumb_url": company.get("small_logo_thumb_url"),
+        "former_names":          _list(company.get("former_names")),
+        "all_locations":         company.get("all_locations"),
+        "tags_highlighted":      _list(company.get("tags_highlighted")),
+        "app_video_public":      bool(company.get("app_video_public", False)),
+        "demo_day_video_public": bool(company.get("demo_day_video_public", False)),
+        "app_answers":           company.get("app_answers"),
+        "question_answers":      company.get("question_answers"),
         "enrichment_status": company.get("enrichment_status", STATUS_PENDING),
         "last_processed_at": datetime.now(tz=timezone.utc).isoformat(),
     }
@@ -211,6 +218,22 @@ def update_ai_summary(
         return True
     except Exception as exc:
         logger.error(f"Failed to update ai_summary for {company_id}: {exc}")
+        return False
+
+
+def update_embedding(
+    client: Client,
+    company_id: str,
+    vector: list[float],
+) -> bool:
+    try:
+        client.table("companies").update({
+            "embedding": vector,
+            "last_processed_at": datetime.now(tz=timezone.utc).isoformat(),
+        }).eq("id", company_id).execute()
+        return True
+    except Exception as exc:
+        logger.error(f"Failed to update embedding for {company_id}: {exc}")
         return False
 
 
